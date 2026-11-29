@@ -323,6 +323,118 @@ public sealed class InvariantTests
         Assert.Equal("supersede_invalid", ex.WireCode);
     }
 
+    [Fact]
+    public void SupersessionRationaleIsRetained()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var clock = new FakeClock(Now);
+        var alice = new Ledger(store, Alice, clock);
+
+        var original = alice.Propose(
+            Project, "LocalDB required", "Integration tests require LocalDB, not SQLite.",
+            EntryKind.Convention, Confidence.Observed);
+
+        var replacement = alice.Supersede(
+            Project, original.Entry.Id, "SQLite is fine now",
+            "The computed columns moved to a view, so SQLite runs the suite.",
+            "schema changed in 7c1d93a", Confidence.Observed);
+
+        // §4.6 requires a rationale; it used to be validated and then dropped, leaving a
+        // record of what changed with no record of why.
+        Assert.Equal("schema changed in 7c1d93a", replacement.Entry.SupersedesRationale);
+
+        var reloaded = store.Get(replacement.Entry.Id, Alice.Id);
+        Assert.Equal("schema changed in 7c1d93a", reloaded!.SupersedesRationale);
+    }
+
+    [Fact]
+    public void RationaleIsRejectedOnANonSupersession()
+    {
+        var entry = Fixture(Scope.Proposed, EntryKind.Convention) with
+        {
+            SupersedesRationale = "no target to explain",
+        };
+
+        var ex = Assert.Throws<LedgentException>(() => EntryValidator.Validate(entry));
+        Assert.Equal("supersedes_rationale", ex.Field);
+    }
+
+    // ── Provenance is a pointer, not a payload (§3.2.2) ─────────────────────────────
+
+    [Fact]
+    public void ProvenanceCannotSmuggleFreeText()
+    {
+        // The classifier scans the title and body only, so a free-form provenance field
+        // would reach storage — and at L2 the ledger branch — unexamined.
+        var withTranscript = Fixture(Scope.Proposed, EntryKind.Convention) with
+        {
+            Provenance = new Provenance(
+                Session: "user: fix the build. assistant: I will start by reading the csproj"),
+        };
+
+        var ex = Assert.Throws<LedgentException>(() => EntryValidator.Validate(withTranscript));
+        Assert.Equal("provenance", ex.Field);
+        Assert.Contains("transcript", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("not-a-sha")]
+    [InlineData("7C1D93A")]
+    [InlineData("123")]
+    [InlineData("ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    public void ProvenanceCommitMustBeHex(string commit)
+    {
+        var entry = Fixture(Scope.Proposed, EntryKind.Convention) with
+        {
+            Provenance = new Provenance(Commit: commit),
+        };
+
+        var ex = Assert.Throws<LedgentException>(() => EntryValidator.Validate(entry));
+        Assert.Equal("provenance", ex.Field);
+    }
+
+    [Fact]
+    public void ProvenanceAcceptsAnOrdinarySha()
+    {
+        var entry = Fixture(Scope.Proposed, EntryKind.Convention) with
+        {
+            Provenance = new Provenance(
+                Session: "sha256:4f1c9ab2", Commit: "7c1d93a",
+                Pr: "https://github.com/acme/billing/pull/812"),
+        };
+
+        EntryValidator.Validate(entry);
+    }
+
+    [Fact]
+    public void NonHttpsPrLinkIsRejected()
+    {
+        var entry = Fixture(Scope.Proposed, EntryKind.Convention) with
+        {
+            Provenance = new Provenance(Pr: "http://internal/pull/1"),
+        };
+
+        Assert.Equal("provenance", Assert.Throws<LedgentException>(
+            () => EntryValidator.Validate(entry)).Field);
+    }
+
+    [Fact]
+    public void OversizedBodyIsRejectedOnLengthNotByTheClassifier()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var alice = new Ledger(store, Alice, new FakeClock(Now));
+
+        // Over the cap AND containing something R4 would block. The length check must win,
+        // so the classifier never scans an oversized body.
+        var body = new string('a', 1300) + " contact jane.doe@contoso.example";
+
+        var ex = Assert.Throws<LedgentException>(() => alice.Propose(
+            Project, "Too long", body, EntryKind.Convention, Confidence.Observed));
+
+        Assert.Equal("invalid_entry", ex.WireCode);
+        Assert.Equal("body", ex.Field);
+    }
+
     // ── Append-only, enforced by the database ───────────────────────────────────────
 
     [Fact]

@@ -91,6 +91,7 @@ public sealed class Ledger
     {
         var now = Now;
         var normalized = Normalization.NormalizeBody(body);
+        EntryValidator.ValidateBodyText(normalized);
         var classification = _classifier.Classify(title, normalized, now);
 
         var entry = Compose(
@@ -115,10 +116,16 @@ public sealed class Ledger
         IReadOnlyList<string>? paths = null,
         Provenance? provenance = null,
         string? supersedes = null,
-        TimeSpan? lifetime = null)
+        TimeSpan? lifetime = null,
+        string? supersedesRationale = null)
     {
         var now = Now;
         var normalized = Normalization.NormalizeBody(body);
+
+        // Length and shape before classification: the classifier runs ~35 regexes, and an
+        // oversized body should be refused on a cheap check rather than scanned first.
+        EntryValidator.ValidateBodyText(normalized);
+
         var classification = _classifier.Classify(title, normalized, now);
 
         if (classification.Blocked)
@@ -132,7 +139,8 @@ public sealed class Ledger
 
         var entry = Compose(
             project, title, normalized, kind, scope, confidence,
-            tags, paths, provenance ?? Provenance.Empty, supersedes, now, lifetime);
+            tags, paths, provenance ?? Provenance.Empty, supersedes, now, lifetime,
+            supersedesRationale);
 
         if (supersedes is null)
         {
@@ -176,7 +184,8 @@ public sealed class Ledger
         return Propose(
             project, title, body, target.Kind, confidence,
             tags: target.Tags, paths: target.Paths,
-            provenance: Provenance.Empty, supersedes: targetId);
+            provenance: Provenance.Empty, supersedes: targetId,
+            supersedesRationale: rationale.Trim());
     }
 
     /// <summary>
@@ -273,7 +282,8 @@ public sealed class Ledger
         Provenance provenance,
         string? supersedes,
         DateTimeOffset now,
-        TimeSpan? lifetime = null)
+        TimeSpan? lifetime = null,
+        string? supersedesRationale = null)
     {
         var entry = new Entry
         {
@@ -292,6 +302,7 @@ public sealed class Ledger
             Confidence = confidence,
             Provenance = provenance,
             Supersedes = supersedes,
+            SupersedesRationale = supersedesRationale,
         };
 
         EntryValidator.Validate(entry);

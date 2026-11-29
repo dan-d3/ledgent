@@ -45,6 +45,19 @@ public sealed record Entry
     public required Confidence Confidence { get; init; }
     public Provenance Provenance { get; init; } = Provenance.Empty;
     public string? Supersedes { get; init; }
+
+    /// <summary>
+    /// Why the superseded entry was wrong. Non-null exactly when <see cref="Supersedes"/>
+    /// is non-null.
+    ///
+    /// §4.6 requires a rationale on every supersession but §3.1 originally gave it
+    /// nowhere to live, so it was validated and then discarded — the project kept a
+    /// record of *what* the team used to believe with no record of *why* it changed,
+    /// which is the half that matters when someone later asks whether the correction was
+    /// sound.
+    /// </summary>
+    public string? SupersedesRationale { get; init; }
+
     public Promotion? Promotion { get; init; }
 
     /// <summary>

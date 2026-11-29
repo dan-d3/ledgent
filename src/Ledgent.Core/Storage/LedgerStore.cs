@@ -127,13 +127,13 @@ public sealed class LedgerStore : IDisposable
                 author_id, author_display, author_idp, author_verified,
                 created_at, expires_at, confidence,
                 prov_session, prov_commit, prov_pr,
-                supersedes, superseded_by, classification)
+                supersedes, supersedes_rationale, superseded_by, classification)
             VALUES (
                 $id, $schema, $project, $kind, $scope, $title, $body, $tags, $paths,
                 $author_id, $author_display, $author_idp, $author_verified,
                 $created_at, $expires_at, $confidence,
                 $prov_session, $prov_commit, $prov_pr,
-                $supersedes, NULL, $classification);
+                $supersedes, $supersedes_rationale, NULL, $classification);
             """;
 
         cmd.Parameters.AddWithValue("$id", entry.Id);
@@ -156,6 +156,8 @@ public sealed class LedgerStore : IDisposable
         cmd.Parameters.AddWithValue("$prov_commit", entry.Provenance.Commit ?? (object)DBNull.Value);
         cmd.Parameters.AddWithValue("$prov_pr", entry.Provenance.Pr ?? (object)DBNull.Value);
         cmd.Parameters.AddWithValue("$supersedes", entry.Supersedes ?? (object)DBNull.Value);
+        cmd.Parameters.AddWithValue(
+            "$supersedes_rationale", entry.SupersedesRationale ?? (object)DBNull.Value);
         cmd.Parameters.AddWithValue(
             "$classification", JsonSerializer.Serialize(classification, Json));
 
@@ -377,6 +379,7 @@ public sealed class LedgerStore : IDisposable
                 prov_commit     TEXT NULL,
                 prov_pr         TEXT NULL,
                 supersedes      TEXT NULL,
+                supersedes_rationale TEXT NULL,
                 superseded_by   TEXT NULL,
                 classification  TEXT NOT NULL
             );
@@ -394,22 +397,53 @@ public sealed class LedgerStore : IDisposable
             -- SPEC.md §9: append-only, enforced by the storage layer. Only expires_at
             -- and superseded_by may ever change; everything else is immutable, and
             -- nothing is deleted.
-            CREATE TRIGGER IF NOT EXISTS entries_no_delete
+            --
+            -- Dropped and recreated rather than CREATE IF NOT EXISTS, so that a store
+            -- made by an older build picks up the current column list instead of
+            -- silently leaving a newly added column mutable.
+            DROP TRIGGER IF EXISTS entries_no_delete;
+            DROP TRIGGER IF EXISTS entries_immutable;
+
+            CREATE TRIGGER entries_no_delete
             BEFORE DELETE ON entries
             BEGIN
                 SELECT RAISE(ABORT, 'entries are append-only (SPEC.md 9)');
             END;
 
-            CREATE TRIGGER IF NOT EXISTS entries_immutable
+            CREATE TRIGGER entries_immutable
             BEFORE UPDATE OF id, schema, project, kind, scope, title, body, tags, paths,
                              author_id, author_display, author_idp, author_verified,
-                             created_at, confidence, supersedes, classification
+                             created_at, confidence, supersedes, supersedes_rationale,
+                             classification
             ON entries
             BEGIN
                 SELECT RAISE(ABORT, 'entry fields are immutable; supersede instead (SPEC.md 3.7)');
             END;
             """;
         cmd.ExecuteNonQuery();
+
+        EnsureColumn(connection, "entries", "supersedes_rationale", "TEXT NULL");
+    }
+
+    /// <summary>
+    /// Adds a column to an existing store. Keeps a store created by an earlier build
+    /// usable instead of failing on a missing column — relevant because the author's own
+    /// dogfooding store predates this field.
+    /// </summary>
+    private static void EnsureColumn(
+        SqliteConnection connection, string table, string column, string declaration)
+    {
+        using var check = connection.CreateCommand();
+        check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $name;";
+        check.Parameters.AddWithValue("$name", column);
+        if (Convert.ToInt64(check.ExecuteScalar(), CultureInfo.InvariantCulture) > 0)
+        {
+            return;
+        }
+
+        using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {declaration};";
+        alter.ExecuteNonQuery();
     }
 
     private static Entry? QuerySingle(SqliteConnection connection, string id)
@@ -448,7 +482,7 @@ public sealed class LedgerStore : IDisposable
         "id, schema, project, kind, scope, title, body, tags, paths, " +
         "author_id, author_display, author_idp, author_verified, " +
         "created_at, expires_at, confidence, prov_session, prov_commit, prov_pr, " +
-        "supersedes, superseded_by";
+        "supersedes, superseded_by, supersedes_rationale";
 
     private static Entry Read(SqliteDataReader r) => new()
     {
@@ -471,6 +505,7 @@ public sealed class LedgerStore : IDisposable
             r.IsDBNull(18) ? null : r.GetString(18)),
         Supersedes = r.IsDBNull(19) ? null : r.GetString(19),
         SupersededBy = r.IsDBNull(20) ? null : r.GetString(20),
+        SupersedesRationale = r.IsDBNull(21) ? null : r.GetString(21),
     };
 
     private static string Iso(DateTimeOffset value) =>

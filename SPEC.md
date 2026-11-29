@@ -119,6 +119,7 @@ by mutation. Servers MUST reject any attempt to alter a persisted entry's `body`
 | `confidence` | enum | MUST | `observed` \| `inferred` |
 | `provenance` | object | MUST | §3.2.2 |
 | `supersedes` | string \| null | MUST | entry id, same project, same kind |
+| `supersedes_rationale` | string \| null | MUST | non-null exactly when `supersedes` is; 1–500 chars (§4.6) |
 | `promotion` | object \| null | MUST | non-null iff `scope` is `canon` (§6.4) |
 
 Unknown fields MUST be rejected, not ignored. A permissive parser here would let
@@ -141,14 +142,24 @@ client-supplied `author`. At L1/L2 `idp` MAY be `local` or `git` with
 
 #### 3.2.2 `provenance`
 
-| field | type | notes |
+| field | type | constraint |
 |---|---|---|
-| `session` | string \| null | opaque, non-reversible session handle. MUST NOT be a transcript |
-| `commit` | string \| null | git sha, ≥7 chars |
-| `pr` | string \| null | URL. Set by the projector on promotion |
+| `session` | string \| null | opaque handle: `[A-Za-z0-9:_.-]`, at most 128 characters |
+| `commit` | string \| null | git object name: 7–64 lowercase hex characters |
+| `pr` | string \| null | an `https` URL, at most 2048 characters. Set by the projector on promotion |
 
 `provenance` MUST NOT contain file contents, transcript excerpts, prompts or model
 output. It is a pointer, not a payload.
+
+Those constraints are **shape** constraints, and a server MUST enforce them rather than
+relying on the prohibition above being respected. The reason is that classification (§5)
+runs over the title and body only, so a free-form provenance field is a channel that
+nothing inspects: a transcript, a prompt or a credential placed there would reach storage
+— and at L2 the ledger branch, readable by everyone with repository access — unexamined.
+An alphabet-restricted 128-character handle and a hex object name cannot carry prose,
+which closes the gap deterministically where a content scan on a free-form field could
+not. A server MUST reject a provenance value that does not match, and MUST truncate the
+offending value in the resulting error so the message does not echo the payload.
 
 ### 3.3 Project key
 
@@ -334,6 +345,11 @@ out: { ok, id, scope }
 
 Creates a new entry superseding the target, per §3.7. The new entry's scope is
 `proposed`; superseding canon requires promotion of the replacement.
+
+`rationale` MUST be stored on the new entry as `supersedes_rationale` (§3.2) and MUST be
+returned by `ledgent_search`. A server that validates the rationale and then discards it
+keeps a record of *what* the team used to believe with no record of *why* it changed,
+which is the half that matters when someone later asks whether the correction was sound.
 
 ### 4.7 `ledgent_claim` — writes `state`
 

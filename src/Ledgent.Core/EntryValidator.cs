@@ -24,6 +24,21 @@ public static class EntryValidator
     private static readonly Regex BulletLine =
         new(@"(?:^|\n)\s*(?:[*+-]|\d+\.)\s+\S", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>A git object name: hex, 7 to 64 characters.</summary>
+    private static readonly Regex CommitPattern =
+        new(@"^[0-9a-f]{7,64}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// An opaque session handle. Bounded and alphabet-restricted so prose cannot fit:
+    /// §3.2.2 forbids provenance from carrying transcripts, and a shape constraint
+    /// enforces that where a content scan would not, since the classifier runs over the
+    /// title and body only.
+    /// </summary>
+    private static readonly Regex SessionPattern =
+        new(@"^[A-Za-z0-9:_.\-]{1,128}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    public const int MaxRationale = 500;
+
     /// <summary>Validates an entry, throwing <see cref="LedgentException"/> on the first problem.</summary>
     public static void Validate(Entry entry)
     {
@@ -76,6 +91,13 @@ public static class EntryValidator
             throw Invalid("title must not contain markdown structure", "title");
         }
     }
+
+    /// <summary>
+    /// The body constraints, callable before classification. The classifier runs ~35
+    /// regexes, so an oversized body should be rejected on length first rather than
+    /// scanned and then rejected.
+    /// </summary>
+    public static void ValidateBodyText(string body) => ValidateBody(body);
 
     private static void ValidateBody(string body)
     {
@@ -208,6 +230,30 @@ public static class EntryValidator
             throw new LedgentException(
                 ErrorCode.SupersedeInvalid, "an entry cannot supersede itself", "supersedes");
         }
+
+        // §4.6: a supersession carries a rationale, and it must be kept.
+        if (entry.Supersedes is null && entry.SupersedesRationale is not null)
+        {
+            throw Invalid(
+                "supersedes_rationale is only meaningful on a supersession", "supersedes_rationale");
+        }
+
+        if (entry.Supersedes is not null)
+        {
+            if (string.IsNullOrWhiteSpace(entry.SupersedesRationale))
+            {
+                throw Invalid(
+                    "a supersession must record why the original was wrong", "supersedes_rationale");
+            }
+
+            if (entry.SupersedesRationale.Length > MaxRationale)
+            {
+                throw Invalid(
+                    $"supersedes_rationale is {entry.SupersedesRationale.Length} chars; "
+                        + $"the limit is {MaxRationale}",
+                    "supersedes_rationale");
+            }
+        }
     }
 
     private static void ValidatePromotion(Entry entry)
@@ -226,13 +272,52 @@ public static class EntryValidator
         }
     }
 
+    /// <summary>
+    /// §3.2.2. Provenance is a pointer, not a payload.
+    ///
+    /// These used to be almost unconstrained, which left a hole: the classifier scans the
+    /// title and body, so arbitrary text in <c>commit</c> or <c>session</c> reached
+    /// storage — and, at L2, the ledger branch — without ever being examined. A
+    /// transcript, a prompt or a secret could ride along in a field nobody inspects.
+    /// Tight shapes close it deterministically, which a content scan on a free-form field
+    /// could not do reliably.
+    /// </summary>
     private static void ValidateProvenance(Provenance provenance)
     {
-        if (provenance.Commit is { } commit && commit.Length is > 0 and < 7)
+        if (provenance.Commit is { } commit && commit.Length > 0)
         {
-            throw Invalid($"provenance.commit '{commit}' is shorter than 7 characters", "provenance");
+            if (!CommitPattern.IsMatch(commit))
+            {
+                throw Invalid(
+                    $"provenance.commit must be 7-64 lowercase hex characters, got '{Clip(commit)}'",
+                    "provenance");
+            }
+        }
+
+        if (provenance.Session is { } session && session.Length > 0
+            && !SessionPattern.IsMatch(session))
+        {
+            throw Invalid(
+                "provenance.session must be an opaque handle of at most 128 characters "
+                    + "([A-Za-z0-9:_.-]); it must never carry a transcript or prompt text",
+                "provenance");
+        }
+
+        if (provenance.Pr is { } pr && pr.Length > 0)
+        {
+            if (pr.Length > 2048
+                || !Uri.TryCreate(pr, UriKind.Absolute, out var uri)
+                || uri.Scheme != Uri.UriSchemeHttps)
+            {
+                throw Invalid(
+                    $"provenance.pr must be an https URL, got '{Clip(pr)}'", "provenance");
+            }
         }
     }
+
+    /// <summary>Truncates a rejected value so an error message cannot echo a payload.</summary>
+    private static string Clip(string value) =>
+        value.Length <= 24 ? value : value[..24] + "...";
 
     private static LedgentException Invalid(string message, string field) =>
         new(ErrorCode.InvalidEntry, message, field);

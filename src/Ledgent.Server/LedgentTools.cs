@@ -234,6 +234,7 @@ public sealed class LedgentTools(Ledger ledger)
         tags = entry.Tags,
         paths = entry.Paths,
         supersedes = entry.Supersedes,
+        supersedes_rationale = entry.SupersedesRationale,
         superseded_by = entry.SupersededBy,
     };
 
