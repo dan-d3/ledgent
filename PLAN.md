@@ -225,7 +225,7 @@ others implement; if it is wrong, better to learn that in markdown.
 - [ ] `docs/adr/` — decision records. **Outstanding.** The decisions made in revisions 1
       and 2 are currently recorded only as prose inside the spec, which is the thing ADRs
       exist to avoid
-- [ ] `LICENSE` — Apache-2.0, referenced by the README but not yet added
+- [x] `LICENSE` — Apache-2.0, canonical text from apache.org
 
 **Done when:** a competent stranger could implement a compatible server from the spec.
 

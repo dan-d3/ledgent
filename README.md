@@ -313,6 +313,5 @@ design.
 
 ## License
 
-Apache-2.0 (intended; the `LICENSE` file is not yet added). Apache over MIT because
-enterprises read it more comfortably for infrastructure, and this project's whole premise
-is being deployable inside one.
+[Apache-2.0](LICENSE). Apache over MIT because enterprises read it more comfortably for
+infrastructure, and this project's whole premise is being deployable inside one.
