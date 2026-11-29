@@ -1,0 +1,13 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+TestResults/
+
+# local ledger stores — never commit these; the personal store in particular
+# must never leave the machine (SPEC.md I1)
+*.ledgent.db
+*.ledgent.db-wal
+*.ledgent.db-shm
+.ledgent/cache/

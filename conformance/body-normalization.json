@@ -1,0 +1,68 @@
+{
+  "schema": "ledgent-conformance/0.1",
+  "covers": "SPEC.md 3.6",
+  "cases": [
+    {
+      "name": "CRLF becomes LF",
+      "input": "first line\r\nsecond line",
+      "expect": "first line\nsecond line"
+    },
+    {
+      "name": "lone CR becomes LF",
+      "input": "first line\rsecond line",
+      "expect": "first line\nsecond line"
+    },
+    {
+      "name": "trailing whitespace stripped per line",
+      "input": "first line   \nsecond line\t",
+      "expect": "first line\nsecond line"
+    },
+    {
+      "name": "two blank lines are kept",
+      "input": "a\n\n\nb",
+      "expect": "a\n\n\nb",
+      "note": "A run of two blank lines (three newlines) is below the collapse threshold."
+    },
+    {
+      "name": "three blank lines collapse to one",
+      "input": "a\n\n\n\nb",
+      "expect": "a\n\nb"
+    },
+    {
+      "name": "leading and trailing newlines trimmed",
+      "input": "\n\na\n\n",
+      "expect": "a"
+    },
+    {
+      "name": "ten-line fence is allowed",
+      "input": "see:\n```\n1;\n2;\n3;\n4;\n5;\n6;\n7;\n8;\n9;\n10;\n```",
+      "expect": "see:\n```\n1;\n2;\n3;\n4;\n5;\n6;\n7;\n8;\n9;\n10;\n```"
+    },
+    {
+      "name": "eleven-line fence is rejected",
+      "input": "see:\n```\n1;\n2;\n3;\n4;\n5;\n6;\n7;\n8;\n9;\n10;\n11;\n```",
+      "expect": null,
+      "error": "invalid_entry",
+      "note": "R6. Code belongs in the repository; an entry references a commit and path instead of embedding a snapshot that will rot."
+    },
+    {
+      "name": "unterminated fence still counts",
+      "input": "see:\n```\n1;\n2;\n3;\n4;\n5;\n6;\n7;\n8;\n9;\n10;\n11;",
+      "expect": null,
+      "error": "invalid_entry"
+    },
+    {
+      "name": "tab inside a line is rejected",
+      "input": "first\tsecond",
+      "expect": null,
+      "error": "invalid_entry",
+      "note": "SPEC GAP, implemented literally. 3.6 rejects any control character other than LF, and U+0009 is a control character. Tabs carry no meaning in a one-fact body, but the rule is blunter than it reads and is a candidate for narrowing in a later revision."
+    },
+    {
+      "name": "NUL is rejected",
+      "input": "first\u0000second",
+      "expect": null,
+      "error": "invalid_entry"
+    }
+  ]
+}

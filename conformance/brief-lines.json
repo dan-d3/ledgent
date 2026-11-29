@@ -1,0 +1,114 @@
+{
+  "schema": "ledgent-conformance/0.1",
+  "covers": "SPEC.md 8.4",
+  "note": "Expected lines exclude the trailing newline. The short id is the LAST six characters of the ULID: the leading characters are a millisecond timestamp, so entries written in one burst would otherwise all cite the same prefix. The two markers are independent — 'unreviewed' reflects scope, 'unverified:' reflects authorship.",
+  "now": "2026-11-29T12:00:00Z",
+  "cases": [
+    {
+      "name": "canon, verified author, days old",
+      "entry": {
+        "id": "01JDQ8P3T4K2M9W0Z7YB5XC6NA",
+        "kind": "convention",
+        "scope": "canon",
+        "author_display": "A. Dev",
+        "author_verified": true,
+        "created_at": "2026-10-18T12:00:00Z",
+        "body": "Build Shared before any project that runs EF migrations."
+      },
+      "expect": "- `[5XC6NA]` (A. Dev · 42d) Build Shared before any project that runs EF migrations."
+    },
+    {
+      "name": "same millisecond as the previous case must still cite distinctly",
+      "entry": {
+        "id": "01JDQ8P3T4K2M9W0Z7YB5XZZZA",
+        "kind": "convention",
+        "scope": "canon",
+        "author_display": "A. Dev",
+        "author_verified": true,
+        "created_at": "2026-10-18T12:00:00Z",
+        "body": "Run the formatter before committing generated files."
+      },
+      "expect": "- `[5XZZZA]` (A. Dev · 42d) Run the formatter before committing generated files.",
+      "note": "Shares the first 22 characters with the case above. Taking the leading six would make both cite as 01JDQ8, which an agent cannot resolve to one entry."
+    },
+    {
+      "name": "canon, unverified author",
+      "entry": {
+        "id": "01JDR1P3T4K2M9W0Z7YB5XQ7PB",
+        "kind": "convention",
+        "scope": "canon",
+        "author_display": "a.dev",
+        "author_verified": false,
+        "created_at": "2026-11-20T12:00:00Z",
+        "body": "Integration tests require LocalDB, not SQLite."
+      },
+      "expect": "- `[5XQ7PB]` (unverified: a.dev · 9d) Integration tests require LocalDB, not SQLite."
+    },
+    {
+      "name": "proposed, verified author, hours old",
+      "entry": {
+        "id": "01JDS7P3T4K2M9W0Z7YB5XR8QC",
+        "kind": "pitfall",
+        "scope": "proposed",
+        "author_display": "C. Dev",
+        "author_verified": true,
+        "created_at": "2026-11-29T10:00:00Z",
+        "body": "The nightly job needs the Shared build cache warm."
+      },
+      "expect": "- `[5XR8QC]` (unreviewed · C. Dev · 2h) The nightly job needs the Shared build cache warm."
+    },
+    {
+      "name": "proposed and unverified: both markers, unreviewed first",
+      "entry": {
+        "id": "01JDV2P3T4K2M9W0Z7YB5XS9RE",
+        "kind": "pitfall",
+        "scope": "proposed",
+        "author_display": "c.dev",
+        "author_verified": false,
+        "created_at": "2026-11-29T11:30:00Z",
+        "body": "Numbering collides under load."
+      },
+      "expect": "- `[5XS9RE]` (unreviewed · unverified: c.dev · 30m) Numbering collides under load."
+    },
+    {
+      "name": "state entry reports the paths held",
+      "entry": {
+        "id": "01JDT4P3T4K2M9W0Z7YB5XT0SD",
+        "kind": "state",
+        "scope": "proposed",
+        "author_display": "B. Dev",
+        "author_verified": true,
+        "created_at": "2026-11-29T09:00:00Z",
+        "body": "Refactoring invoice numbering.",
+        "paths": ["src/Billing/Invoices/Numbering.cs"]
+      },
+      "expect": "- `[5XT0SD]` (unreviewed · B. Dev · 3h · holds src/Billing/Invoices/Numbering.cs) Refactoring invoice numbering."
+    },
+    {
+      "name": "personal entries carry neither marker",
+      "entry": {
+        "id": "01JDQ8P3T4K2M9W0Z7YB5XC6NA",
+        "kind": "convention",
+        "scope": "personal",
+        "author_display": "A. Dev",
+        "author_verified": true,
+        "created_at": "2026-11-29T10:00:00Z",
+        "body": "Formatter runs on save here."
+      },
+      "expect": "- `[5XC6NA]` (A. Dev · 2h) Formatter runs on save here."
+    },
+    {
+      "name": "multi-line bodies are flattened onto one line",
+      "entry": {
+        "id": "01JDR1P3T4K2M9W0Z7YB5XQ7PB",
+        "kind": "decision",
+        "scope": "canon",
+        "author_display": "A. Dev",
+        "author_verified": true,
+        "created_at": "2026-11-29T10:00:00Z",
+        "body": "Numbering moved into a sequence.\n\nTwo services were allocating the same number."
+      },
+      "expect": "- `[5XQ7PB]` (A. Dev · 2h) Numbering moved into a sequence.  Two services were allocating the same number."
+    }
+  ]
+}

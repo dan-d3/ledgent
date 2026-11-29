@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Ledgent.Core/Ledgent.Core.csproj" />
+    <Project Path="src/Ledgent.Server/Ledgent.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ledgent.Tests/Ledgent.Tests.csproj" />
+  </Folder>
+</Solution>

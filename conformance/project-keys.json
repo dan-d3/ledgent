@@ -1,0 +1,83 @@
+{
+  "schema": "ledgent-conformance/0.1",
+  "covers": "SPEC.md 3.3",
+  "git_remotes": [
+    {
+      "name": "scp-style with .git suffix and mixed case",
+      "input": "git@github.com:Acme/Billing.git",
+      "expect": "git:github.com/acme/billing"
+    },
+    {
+      "name": "https, already lowercase",
+      "input": "https://github.com/acme/billing",
+      "expect": "git:github.com/acme/billing"
+    },
+    {
+      "name": "credentials and port discarded",
+      "input": "https://user:tok@github.com:443/Acme/Billing.git",
+      "expect": "git:github.com/acme/billing"
+    },
+    {
+      "name": "ssh scheme",
+      "input": "ssh://git@github.com/Acme/Billing.git",
+      "expect": "git:github.com/acme/billing"
+    },
+    {
+      "name": "trailing slash",
+      "input": "https://github.com/acme/billing/",
+      "expect": "git:github.com/acme/billing"
+    },
+    {
+      "name": "host only, no owner/repo",
+      "input": "https://github.com/acme",
+      "expect": null,
+      "error": "project_unknown"
+    },
+    {
+      "name": "nested groups exceed host/owner/repo",
+      "input": "https://gitlab.example.com/group/subgroup/repo.git",
+      "expect": null,
+      "error": "project_unknown",
+      "note": "SPEC GAP. 3.3 defines exactly host/owner/repo, so GitLab subgroups and Azure DevOps project paths have no defined key. Rejecting is required rather than truncating or joining: two agents on the same repository must never derive different keys, which is what 3.3 exists to prevent. Tracked in SPEC.md Appendix B."
+    },
+    {
+      "name": "not a remote at all",
+      "input": "billing",
+      "expect": null,
+      "error": "project_unknown"
+    }
+  ],
+  "keys": [
+    { "input": "git:github.com/acme/billing", "valid": true },
+    { "input": "proj:contoso.com/billing-ops", "valid": true },
+    {
+      "input": "git:GitHub.com/acme/billing",
+      "valid": false,
+      "error": "project_unknown",
+      "note": "git keys are stored lowercase"
+    },
+    {
+      "input": "git:github.com/acme",
+      "valid": false,
+      "error": "project_unknown"
+    },
+    {
+      "input": "proj:contoso.com/Billing_Ops",
+      "valid": false,
+      "error": "project_unknown",
+      "note": "slug is [a-z0-9-] only"
+    },
+    {
+      "input": "m365:9f2c1a84-0000-4000-8000-000000000000",
+      "valid": false,
+      "error": "project_unknown",
+      "note": "m365 is an alias, never canonical in storage (3.3). Configuration must map it to a proj: key, because a tenant-scoped opaque id would make canon unportable if the group were recreated."
+    },
+    {
+      "input": "billing",
+      "valid": false,
+      "error": "project_unknown",
+      "note": "must carry a git: or proj: prefix"
+    }
+  ]
+}
