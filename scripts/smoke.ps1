@@ -7,9 +7,11 @@
     reading responses while the pipe stays open — and checks the behaviour that matters:
 
       * a clean fact is accepted as 'proposed'
-      * a first-person preference is silently downgraded to 'personal' (R3)
-      * an email address is refused outright (R4), with no excerpt in the result
-      * the brief cites the accepted fact and omits both of the others
+      * a first-person preference is downgraded to 'personal' (R3), and said to be
+      * a credential is refused outright (R1), with no excerpt and with a hint
+      * the brief cites the accepted fact, marks it unreviewed, and respects its budget
+      * a retracted entry disappears from later briefs
+      * a second principal cannot see the first one's personal entries (invariant I1)
 
     Run after 'dotnet build'. Uses a throwaway store, so it never touches your real one.
 
@@ -52,10 +54,13 @@ $requests = @(
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
     ('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ledgent_propose","arguments":{"project":"' + $remote + '","title":"Migrations need Shared built first","body":"Running dotnet ef migrations add against Billing.csproj without building Shared first gives a misleading No DbContext found error.","kind":"pitfall","confidence":"observed","tags":["csproj","ef-core"],"paths":["src/Billing/Billing.csproj"]}}}')
     ('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ledgent_propose","arguments":{"project":"' + $remote + '","title":"Test runner preference","body":"I prefer running the test watcher in a split pane.","kind":"convention","confidence":"observed"}}}')
-    ('{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ledgent_propose","arguments":{"project":"' + $remote + '","title":"Schema owner","body":"Ask jane.doe@contoso.example about the invoice schema.","kind":"convention","confidence":"observed"}}}')
+    ('{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ledgent_propose","arguments":{"project":"' + $remote + '","title":"Release credentials","body":"The publish step authenticates with ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.","kind":"convention","confidence":"observed"}}}')
     ('{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ledgent_brief","arguments":{"project":"https://github.com/acme/billing","tokenBudget":1200,"taskHint":"ef-core migrations"}}}')
+    ('{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ledgent_propose","arguments":{"project":"' + $remote + '","title":"Nonsense convention","body":"The billing build requires a full moon to succeed.","kind":"convention","confidence":"inferred"}}}')
+    ('{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"ledgent_retract","arguments":{"project":"' + $remote + '","id":"__JUNK_ID__","reason":"I made this up; it is not true."}}}')
+    ('{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ledgent_brief","arguments":{"project":"' + $remote + '","tokenBudget":1200}}}')
 )
-$expectedResponses = 6
+$expectedResponses = 9
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $exe
@@ -79,6 +84,13 @@ try {
     # before the propose that should have populated it — which looked like a server bug
     # and was a test bug. A client that needs ordering must impose it.
     foreach ($line in $requests) {
+        # The retract call needs the id of the entry created two requests earlier, which
+        # is only knowable at run time.
+        if ($line -match '__JUNK_ID__') {
+            $junkId = ($responses[7].result.content[0].text | ConvertFrom-Json).id
+            $line = $line.Replace('__JUNK_ID__', $junkId)
+        }
+
         $proc.StandardInput.WriteLine($line)
         $proc.StandardInput.Flush()
 
@@ -126,7 +138,7 @@ Assert-That ($responses.Count -eq $expectedResponses) "received $expectedRespons
 Assert-That ($responses[1].result.serverInfo.name -eq 'ledgent') 'initialize reports serverInfo.name = ledgent'
 
 $tools = $responses[2].result.tools | ForEach-Object { $_.name } | Sort-Object
-Assert-That ($tools.Count -eq 6) "exactly 6 tools exposed at L1 (got $($tools.Count): $($tools -join ', '))"
+Assert-That ($tools.Count -eq 7) "exactly 7 tools exposed at L1 (got $($tools.Count): $($tools -join ', '))"
 Assert-That (-not ($tools -contains 'ledgent_promote')) 'promote is absent (requires L2)'
 Assert-That (-not ($tools -match 'canon')) 'no tool writes canon (invariant I2)'
 
@@ -140,8 +152,10 @@ Assert-That ($personal.scope -eq 'personal') 'first-person phrasing is downgrade
 Assert-That ($personal.downgraded -eq $true -and $personal.note -match 'not shared') 'response says it was not shared'
 
 $blocked = Get-ToolPayload $responses[5]
-Assert-That ($blocked.ok -eq $false -and $blocked.code -eq 'classification_blocked') 'email address is refused (R4)'
-Assert-That ($blocked.rules.rule_id -contains 'R4.email') 'refusal names the rule'
+Assert-That ($blocked.ok -eq $false -and $blocked.code -eq 'classification_blocked') 'a credential is refused (R1)'
+Assert-That ($blocked.rules.rule_id -contains 'R1.github-token') 'refusal names the rule'
+Assert-That ($blocked.hint -match 'never the value') 'refusal suggests what to do instead'
+Assert-That (-not ($blocked.rules.excerpt)) 'refusal carries no excerpt of the secret (5.3)'
 
 $brief = Get-ToolPayload $responses[6]
 Assert-That ($brief.ok -eq $true) 'brief returns'
@@ -159,6 +173,18 @@ Assert-That (($shortIds | Select-Object -Unique).Count -eq $shortIds.Count) `
 Write-Host ''
 Write-Host '--- brief, as the author ---'
 Write-Host $brief.markdown
+
+# Retraction: withdrawing a bad entry without having to invent a replacement fact.
+$junk = Get-ToolPayload $responses[7]
+$retracted = Get-ToolPayload $responses[8]
+$afterBrief = Get-ToolPayload $responses[9]
+
+Assert-That ($junk.scope -eq 'proposed') 'junk entry was accepted first'
+Assert-That ($brief.entry_ids -notcontains $junk.id) 'junk entry postdates the earlier brief'
+Assert-That ($retracted.ok -eq $true -and $null -ne $retracted.retracted_at) 'retract succeeds'
+Assert-That ($afterBrief.entry_ids -notcontains $junk.id) 'retracted entry is gone from briefs'
+Assert-That ($afterBrief.markdown -notmatch 'full moon') 'retracted text is gone from briefs'
+Assert-That ($afterBrief.entry_ids -contains $clean.id) 'retraction did not disturb other entries'
 
 # Invariant I1, end to end: a DIFFERENT principal against the SAME store must not see
 # the personal entry, while still seeing the shared one. This is the check that matters

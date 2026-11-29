@@ -164,8 +164,9 @@ public sealed class LedgentTools(Ledger ledger)
                 // When downgraded, the team did not receive this. Say so plainly so the
                 // caller does not retry in a loop (SPEC.md §4.4).
                 note = result.WasDowngraded
-                    ? "Stored as personal, not shared with the team: "
+                    ? "Stored as personal, NOT shared with the team ("
                         + string.Join(", ", result.Classification.Rules.Select(r => r.RuleId))
+                        + "). " + Hints(result.Classification)
                     : null,
                 classification = Describe(result.Classification),
             };
@@ -198,6 +199,29 @@ public sealed class LedgentTools(Ledger ledger)
                 id = result.Entry.Id,
                 scope = result.Entry.Scope.ToWire(),
                 supersedes = targetId,
+            };
+        });
+
+    [McpServerTool(Name = "ledgent_retract")]
+    [Description(
+        "Withdraw an entry you wrote that was wrong or noise. Use this instead of "
+        + "supersede when there is no corrected version to record — superseding would "
+        + "force you to invent a replacement fact. The entry stops appearing in briefs "
+        + "and searches but is kept, with your reason, so the withdrawal is auditable. "
+        + "Only the author can retract, and team canon cannot be retracted this way.")]
+    public string Retract(
+        [Description("Project key or git remote URL.")] string project,
+        [Description("Entry id to withdraw.")] string id,
+        [Description("Why it is being withdrawn. Kept with the entry.")] string reason)
+        => Guard(() =>
+        {
+            var entry = ledger.Retract(LedgentHost.ResolveProject(project), id, reason);
+            return new
+            {
+                ok = true,
+                id = entry.Id,
+                retracted_at = entry.Retraction!.At,
+                note = "Withdrawn. It is excluded from briefs and searches but retained for audit.",
             };
         });
 
@@ -238,6 +262,18 @@ public sealed class LedgentTools(Ledger ledger)
         superseded_by = entry.SupersededBy,
     };
 
+    /// <summary>
+    /// Remediation hints for whichever rules fired, de-duplicated by family so a body
+    /// tripping three R2 patterns gets one suggestion rather than three.
+    /// </summary>
+    private static string Hints(Ledgent.Core.Classification.ClassificationResult result) =>
+        string.Join(
+            " ",
+            result.Rules
+                .Select(r => Ledgent.Core.Classification.RuleClassifier.HintFor(r.RuleId))
+                .Where(h => h is not null)
+                .Distinct(StringComparer.Ordinal));
+
     private static object Describe(Ledgent.Core.Classification.ClassificationResult result) => new
     {
         outcome = result.Outcome.ToString().ToLowerInvariant(),
@@ -265,6 +301,7 @@ public sealed class LedgentTools(Ledger ledger)
                     ok = false,
                     code = ex.WireCode,
                     message = ex.Message,
+                    hint = Hints(ex.Result),
                     rules = ex.Result.PublicRules.Select(r => new
                     {
                         rule_id = r.RuleId,

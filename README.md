@@ -10,8 +10,8 @@ governs them.
 > **Status: L1 (local, single user) works. Nothing is published yet.**
 > The spec, threat model and plan came first on purpose — a wrong design is much cheaper
 > to find in Markdown. There is now a working MCP server for conformance level **L1**:
-> six tools, local SQLite, the full R1–R7 classifier, decay and deterministic briefs,
-> covered by 82 tests and an end-to-end stdio check. Build it yourself ([Try it](#try-it));
+> seven tools, local SQLite, the full R1–R7 classifier, decay and deterministic briefs,
+> covered by 103 tests and an end-to-end stdio check. Build it yourself ([Try it](#try-it));
 > there is no package on NuGet.
 >
 > **L2 (teams) and L3 (governed) are not implemented.** There is no promotion, no

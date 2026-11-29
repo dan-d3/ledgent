@@ -41,7 +41,15 @@ public sealed class Ledger
     {
         var now = Now;
         var candidates = _store.Query(request.Project, request.PrincipalId, now, kinds: request.Kinds);
-        return _briefs.Build(request, candidates, _store.FeedbackTallies(), now);
+        var result = _briefs.Build(request, candidates, _store.FeedbackTallies(), now);
+
+        // Decay from last use (§3.8). Writes usage telemetry only, never the entries, so
+        // §4.1 still holds: a brief does not create, alter or retire anything. Ranking
+        // reads the stored expiry rather than the effective one, so recording this cannot
+        // change the content of the next identical brief (§8.5).
+        _store.RecordInclusions(result.EntryIds, now);
+
+        return result;
     }
 
     public IReadOnlyList<Entry> Search(
@@ -186,6 +194,58 @@ public sealed class Ledger
             tags: target.Tags, paths: target.Paths,
             provenance: Provenance.Empty, supersedes: targetId,
             supersedesRationale: rationale.Trim());
+    }
+
+    /// <summary>
+    /// <c>ledgent_retract</c> — SPEC.md §4.10. Withdraws an entry that was wrong or
+    /// noise, without inventing a replacement fact.
+    ///
+    /// Supersession is the wrong tool for this: it demands a corrected version, so using
+    /// it to remove nonsense means writing more nonsense. Canon is out of scope — that is
+    /// revocation (§6.6) and goes through review.
+    /// </summary>
+    public Entry Retract(string project, string id, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new LedgentException(
+                ErrorCode.InvalidEntry, "a retraction must record why", "reason");
+        }
+
+        var now = Now;
+        var entry = _store.Get(id, Principal.Id)
+            ?? throw new LedgentException(ErrorCode.InvalidEntry, $"entry '{id}' not found", "id");
+
+        if (entry.Project != ProjectKey.Validate(project))
+        {
+            throw new LedgentException(
+                ErrorCode.InvalidEntry, $"entry '{id}' belongs to another project", "project");
+        }
+
+        if (entry.Scope == Scope.Canon)
+        {
+            throw new LedgentException(
+                ErrorCode.ScopeViolation,
+                "canon cannot be retracted; revoke it by reverting the canon file so the "
+                    + "withdrawal is reviewed like the promotion was (SPEC.md §6.6)",
+                "id");
+        }
+
+        if (entry.Author.Id != Principal.Id)
+        {
+            // Only the author withdraws their own unreviewed entry. Letting anyone retract
+            // anyone's would hand every participant a delete button on shared context,
+            // with none of the review that promotion requires.
+            throw new LedgentException(
+                ErrorCode.NotPermitted,
+                "only the author of an entry may retract it; supersede it instead if the "
+                    + "fact has changed",
+                "id");
+        }
+
+        var retraction = new Retraction(now, Principal.Id, reason.Trim());
+        _store.Retract(entry, retraction);
+        return entry with { Retraction = retraction };
     }
 
     /// <summary>

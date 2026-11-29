@@ -1,6 +1,6 @@
 # Ledgent Protocol Specification
 
-**Version:** 0.1 (draft, revision 2)
+**Version:** 0.1 (draft, revision 3)
 **Status:** proposal, unimplemented. Breaking changes expected until 1.0.
 **Schema identifier:** `ledgent/0.1`
 
@@ -9,6 +9,14 @@ Revision 2 incorporates the mitigations identified in `THREAT-MODEL.md` §12: ru
 reader-side scope assertion (§10.5.2), opaque author ids in canon (§7.1.1), compaction
 under a dedicated identity (§10.5.3), audit purpose limitation (§11.1), and the
 revocation-is-not-remediation rule (§6.6).
+
+Revision 3 comes from building L1 and finding that three things would not survive real
+use: retraction (§4.10), because supersession demands a replacement fact and so cannot
+withdraw nonsense; decay from last use (§3.8.1), because renewal depended on a tool call
+nobody makes; and R4's email half downgrading rather than blocking (§5.2), because a hard
+block taught callers to paraphrase until the rule stopped firing. It also tightens
+provenance to enforced shapes (§3.2.2) and keeps the supersession rationale (§3.2, §4.6),
+both of which were channels that nothing inspected.
 
 A Ledgent server stores attributed, expiring facts about a project and serves them to
 AI agents over MCP. It enforces a boundary between facts that stay on one machine and
@@ -53,7 +61,7 @@ the declared level.
 
 | level | name | requires |
 |---|---|---|
-| **L1** | local | §3, §4, §5, §8, §9 (tools `brief`, `search`, `note`, `propose`, `supersede`, `feedback`). Single principal. No network. |
+| **L1** | local | §3, §4, §5, §8, §9 (tools `brief`, `search`, `note`, `propose`, `supersede`, `retract`, `feedback`). Single principal. No network. |
 | **L2** | git-team | L1 plus §6, §7, §10.5 (`promote`, `claim`). Canon through pull requests; `proposed`, `state` and `handoff` through a ledger branch. Identity MAY be git-derived. |
 | **L3** | governed | L2 plus §10 (verified identity), §11 (audit), `audit` tool. Multi-principal. Revocation. |
 
@@ -121,6 +129,7 @@ by mutation. Servers MUST reject any attempt to alter a persisted entry's `body`
 | `supersedes` | string \| null | MUST | entry id, same project, same kind |
 | `supersedes_rationale` | string \| null | MUST | non-null exactly when `supersedes` is; 1–500 chars (§4.6) |
 | `promotion` | object \| null | MUST | non-null iff `scope` is `canon` (§6.4) |
+| `retraction` | object \| null | MUST | non-null once withdrawn (§4.10). Never valid on a canon entry |
 
 Unknown fields MUST be rejected, not ignored. A permissive parser here would let
 implementations diverge silently, which is the failure mode this spec exists to prevent.
@@ -222,6 +231,10 @@ them is non-conformant regardless of its other behaviour.
     after re-running the classifier (§5). An agent MUST NOT be able to trigger this.
   - `proposed → canon`, only by promotion (§6).
   - `canon → revoked`, only by §6.6.
+  - `personal → retracted` and `proposed → retracted`, only by the entry's own author
+    (§4.10). A canon entry MUST NOT be retractable: withdrawing reviewed team canon is a
+    revocation and goes through §6.6, or one principal would hold an unreviewed delete
+    button on shared context.
 
   All other transitions MUST be rejected. In particular `proposed → personal` is not a
   transition: once a fact has been shared, un-sharing it is a revocation, not a
@@ -258,9 +271,30 @@ client supplies a shorter lifetime (clients MAY shorten, MUST NOT extend).
 |---|---|---|
 | `state` | 7 days | no |
 | `handoff` | 30 days | no |
-| `pitfall` | 90 days | yes (§4.8) |
+| `pitfall` | 90 days | yes (§3.8.1, §4.8) |
 | `decision` | none (`null`) | n/a |
 | `convention` | none (`null`) | n/a |
+
+#### 3.8.1 Renewable entries decay from last use
+
+For a renewable kind, the effective expiry is the later of the stored `expires_at` and
+the last time the entry was included in a brief (§8) plus its default lifetime. A server
+MUST apply this when deciding whether an entry is live.
+
+Renewal originally depended on someone calling `ledgent_feedback` with `useful`. In
+practice no agent does that unprompted and no human does it either, so entries expired on
+a schedule unrelated to their usefulness — a pitfall that had been saving people time
+every week would vanish on day 90. Measuring decay from last use inverts that: an entry
+that keeps earning a place in briefs keeps living, and one that stops being surfaced stops
+being renewed and decays on its own, with nobody curating anything.
+
+Two constraints follow:
+
+- Only renewable kinds renew. A `state` entry describes what its author is doing now, not
+  something whose usefulness is proven by being read, so reading it MUST NOT extend it.
+- Recording use MUST NOT change ranking. §8.3's `w_recency` reads the stored `expires_at`,
+  not the effective one, so a brief cannot alter the content of the next identical brief
+  (§8.5).
 
 An expired entry MUST be excluded from briefs and search results by default, MUST be
 retained for audit, and MUST remain addressable by id. Expiry is not deletion — except
@@ -274,7 +308,7 @@ Promotion (§6) sets `expires_at` to `null` for `convention` and `decision`, and
 
 ## 4. Tool surface
 
-Nine tools. A server MUST NOT expose additional write tools on the `ledgent_` prefix.
+Ten tools. A server MUST NOT expose additional write tools on the `ledgent_` prefix.
 
 All tools take `project` (string, required) except where noted. All tools return
 `{ ok: true, ... }` or an error (§12).
@@ -290,8 +324,13 @@ out: { ok, markdown: string, entry_ids: string[], tokens_estimated: int,
        omitted: { count: int, reason: string }[], ledger_age_seconds: int }
 ```
 
-MUST be read-only. MUST be deterministic for identical inputs and identical store
-state (§8.5). MUST NOT exceed `token_budget`.
+MUST NOT create, alter or retire any entry. MUST be deterministic for identical inputs
+and identical store state (§8.5). MUST NOT exceed `token_budget`.
+
+It MAY record that an entry was surfaced, which is what §3.8.1 decays from. That record
+is usage telemetry, MUST be stored separately from the entries themselves, and MUST NOT
+affect the content of a brief for identical inputs — so the weaker "read-only" wording
+this replaces is not being quietly relaxed: nothing about an entry changes.
 
 ### 4.2 `ledgent_search`
 
@@ -380,6 +419,12 @@ out: { ok, effect: "renewed" | "flagged" | "none" }
 `useful` on a `pitfall` renews it to a full lifetime. `wrong` or `stale` flags it for
 review and demotes its brief ranking (§8.3); it MUST NOT delete or alter the entry.
 
+This is now the explicit path alongside the implicit one in §3.8.1: being surfaced renews
+a renewable entry on its own, so a server MUST NOT depend on this tool being called for
+decay to behave sensibly. It remains useful for marking an entry *wrong*, which nothing
+else expresses — a wrong entry that keeps appearing in briefs would otherwise keep
+renewing itself.
+
 ### 4.9 `ledgent_audit` — L3 only
 
 ```
@@ -389,6 +434,31 @@ out: { ok, records: AuditRecord[] (§11), truncated: bool }
 
 MUST be restricted to principals holding the project's `admin` role. MUST NOT return
 `personal` entry bodies (I1) — only the fact that a personal write occurred.
+
+### 4.10 `ledgent_retract`
+
+```
+in:  { project, id, reason: string (1..500) }
+out: { ok, id, retracted_at }
+```
+
+Withdraws an entry that was wrong or noise. The entry is retained, stays addressable by
+id, and is excluded from briefs and from search; the reason, the retracting principal and
+the timestamp are kept, so the withdrawal is as auditable as the write was.
+
+Constraints:
+
+- Only the entry's own author may retract it. Letting anyone retract anything would hand
+  every participant an unreviewed delete button on shared context.
+- A `canon` entry MUST NOT be retracted. That is revocation (§6.6), which goes through a
+  git revert and therefore through review.
+- Retracting an already-retracted entry MUST fail.
+
+This exists because supersession (§4.6) is the wrong instrument for removal: it requires
+a replacement fact, so using it to withdraw nonsense means authoring more nonsense. The
+distinction is between "that should never have been recorded" and "that has changed", and
+conflating them corrupts the record of what the team believed and when — which is the
+record this whole specification exists to keep.
 
 ---
 
@@ -421,7 +491,8 @@ A conformant classifier MUST implement all of R1–R6 and MUST assign each rule 
 | R1 | credentials: tokens, keys, connection strings, bearer values, private key headers | **block** |
 | R2 | machine-local identifiers: absolute paths, home directories, hostnames, UNC paths, drive letters | **downgrade** |
 | R3 | first-person preference: "I prefer", "my setup", "I like to", "I always", "for me" | **downgrade** |
-| R4 | person or customer identifiers: email addresses, phone numbers, national ids, named external parties | **block** |
+| R4 | email addresses | **downgrade** |
+| R4 | phone numbers, national ids | **block** |
 | R5 | dump-shaped content: body at cap with no sentence structure, log excerpts, stack traces | **block** |
 | R6 | verbatim code beyond 10 lines | **block** |
 | R7 | agent-directed instruction: content whose subject is the agent (§5.2.1) | **block** |
@@ -429,9 +500,21 @@ A conformant classifier MUST implement all of R1–R6 and MUST assign each rule 
 R6 exists because code belongs in the repository. An entry MUST reference a commit and
 path (§3.2.2) rather than embed a snapshot that will silently rot.
 
-R2 and R3 downgrade rather than block: the content is legitimate, it simply is not the
-team's. This is the mechanism that separates personal workstyle from org convention
-without asking the human to classify by hand every time.
+R2, R3 and the email half of R4 downgrade rather than block: the content is legitimate,
+it simply is not the team's. This is the mechanism that separates personal workstyle from
+org convention without asking the human to classify by hand every time.
+
+An email address is the instructive case. "jane.doe@corp.example owns the invoice schema"
+is a genuinely useful project fact, and blocking it outright taught agents to paraphrase
+until the rule stopped firing — so the address was recorded anyway, with no signal that
+anything had been suppressed. Downgrading keeps it on the author's machine, states plainly
+that the team did not receive it, and suggests naming the owning team instead. A phone
+number or a national id has no legitimate place in a project fact at all, so those still
+block.
+
+Every rule that fires SHOULD carry a remediation hint. A caller told only "blocked" will
+either give up or paraphrase until the rule stops matching, and the second outcome is
+worse than the first.
 
 #### 5.2.1 R7 — agent-directed instruction
 
@@ -562,6 +645,11 @@ Revoking canon MUST be performed by reverting the canon file in the repository. 
 server MUST mark the entry `revoked`, exclude it from briefs, and retain it. Revocation
 of an entry whose author has been deprovisioned MUST remain possible.
 
+Revocation is not retraction (§4.10). Retraction withdraws an *unreviewed* entry and is
+the author's own act; revocation withdraws *reviewed canon* and is a reviewed change to
+the repository. A server MUST NOT offer retraction as a route out of canon, or promotion's
+two-party rule would be trivially bypassable in one direction.
+
 **Revocation is not remediation.** A promoted entry is a commit on the default branch,
 so its content is permanent in the repository's history. Reverting removes it from the
 tip, from briefs and from projected files; it does not remove it from history, from
@@ -691,7 +779,8 @@ interchangeable.
 
 ### 8.1 Candidate set
 
-Entries where: `project` matches; not expired; not superseded; not revoked; not
+Entries where: `project` matches; not expired (per §3.8.1's effective expiry); not
+superseded; not retracted; not revoked; not
 `rejected`; and scope is `canon`, or `proposed`, or `personal` authored by the calling
 principal.
 

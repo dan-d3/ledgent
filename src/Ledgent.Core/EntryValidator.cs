@@ -63,6 +63,7 @@ public static class EntryValidator
         ValidateExpiry(entry);
         ValidateSupersedes(entry);
         ValidatePromotion(entry);
+        ValidateRetraction(entry);
         ValidateProvenance(entry.Provenance);
     }
 
@@ -269,6 +270,43 @@ public static class EntryValidator
         {
             throw Invalid(
                 $"a {entry.Scope.ToWire()} entry must not carry a promotion record", "promotion");
+        }
+    }
+
+    private static void ValidateRetraction(Entry entry)
+    {
+        if (entry.Retraction is not { } retraction)
+        {
+            return;
+        }
+
+        if (entry.Scope == Scope.Canon)
+        {
+            // §6.6: withdrawing canon is a reviewed git revert, not a local retraction.
+            // Allowing both would give one principal a way to remove reviewed team canon
+            // without review.
+            throw new LedgentException(
+                ErrorCode.ScopeViolation,
+                "canon cannot be retracted; revoke it by reverting the canon file so the "
+                    + "withdrawal is reviewed like the promotion was (SPEC.md §6.6)",
+                "retraction");
+        }
+
+        if (string.IsNullOrWhiteSpace(retraction.Reason))
+        {
+            throw Invalid("a retraction must record why the entry was withdrawn", "retraction");
+        }
+
+        if (retraction.Reason.Length > MaxRationale)
+        {
+            throw Invalid(
+                $"retraction reason is {retraction.Reason.Length} chars; the limit is {MaxRationale}",
+                "retraction");
+        }
+
+        if (string.IsNullOrWhiteSpace(retraction.By))
+        {
+            throw Invalid("a retraction must name who withdrew the entry", "retraction");
         }
     }
 

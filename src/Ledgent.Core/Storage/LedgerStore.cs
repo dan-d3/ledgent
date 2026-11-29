@@ -285,6 +285,81 @@ public sealed class LedgerStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Withdraws an entry (§4.10). The row is retained and stays addressable; only the
+    /// retraction columns are written, which the immutability trigger permits.
+    /// </summary>
+    public void Retract(Entry entry, Retraction retraction)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(retraction);
+
+        lock (_gate)
+        {
+            using var cmd = Target(entry.Scope).CreateCommand();
+            cmd.CommandText = """
+                UPDATE entries
+                   SET retracted_at = $at, retracted_by = $by, retraction_reason = $reason
+                 WHERE id = $id AND retracted_at IS NULL;
+                """;
+            cmd.Parameters.AddWithValue("$at", Iso(retraction.At));
+            cmd.Parameters.AddWithValue("$by", retraction.By);
+            cmd.Parameters.AddWithValue("$reason", retraction.Reason);
+            cmd.Parameters.AddWithValue("$id", entry.Id);
+
+            if (cmd.ExecuteNonQuery() == 0)
+            {
+                throw new LedgentException(
+                    ErrorCode.InvalidEntry,
+                    $"entry '{entry.Id}' is already retracted",
+                    "id");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records that entries were surfaced in a brief. SPEC.md §3.8: renewable entries
+    /// decay from last use, so this is what keeps a pitfall that keeps earning its place
+    /// alive without anyone having to call <c>ledgent_feedback</c>.
+    ///
+    /// Writes only to <c>entry_usage</c>, never to <c>entries</c>, so §4.1's promise that
+    /// a brief does not alter entries still holds.
+    /// </summary>
+    public void RecordInclusions(IEnumerable<string> entryIds, DateTimeOffset at)
+    {
+        ArgumentNullException.ThrowIfNull(entryIds);
+        var ids = entryIds.Distinct(StringComparer.Ordinal).ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            foreach (var connection in new[] { _shared, _personal })
+            {
+                using var tx = connection.BeginTransaction();
+                foreach (var id in ids)
+                {
+                    using var cmd = connection.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO entry_usage (entry_id, last_included_at, inclusion_count)
+                        SELECT $id, $at, 1 WHERE EXISTS (SELECT 1 FROM entries WHERE id = $id)
+                        ON CONFLICT (entry_id) DO UPDATE
+                           SET last_included_at = $at,
+                               inclusion_count = inclusion_count + 1;
+                        """;
+                    cmd.Parameters.AddWithValue("$id", id);
+                    cmd.Parameters.AddWithValue("$at", Iso(at));
+                    cmd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+        }
+    }
+
     public void AddFeedback(
         Entry entry, string verdict, string? note, string principalId, DateTimeOffset at)
     {
@@ -381,10 +456,22 @@ public sealed class LedgerStore : IDisposable
                 supersedes      TEXT NULL,
                 supersedes_rationale TEXT NULL,
                 superseded_by   TEXT NULL,
+                retracted_at    TEXT NULL,
+                retracted_by    TEXT NULL,
+                retraction_reason TEXT NULL,
                 classification  TEXT NOT NULL
             );
 
             CREATE INDEX IF NOT EXISTS entries_project ON entries (project, kind);
+
+            -- Usage telemetry, deliberately a separate table from the append-only
+            -- entries: recording that an entry was surfaced must not be a mutation of
+            -- the entry itself (SPEC.md §3.8, §4.1).
+            CREATE TABLE IF NOT EXISTS entry_usage (
+                entry_id         TEXT PRIMARY KEY,
+                last_included_at TEXT NOT NULL,
+                inclusion_count  INTEGER NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS feedback (
                 entry_id     TEXT NOT NULL,
@@ -423,6 +510,9 @@ public sealed class LedgerStore : IDisposable
         cmd.ExecuteNonQuery();
 
         EnsureColumn(connection, "entries", "supersedes_rationale", "TEXT NULL");
+        EnsureColumn(connection, "entries", "retracted_at", "TEXT NULL");
+        EnsureColumn(connection, "entries", "retracted_by", "TEXT NULL");
+        EnsureColumn(connection, "entries", "retraction_reason", "TEXT NULL");
     }
 
     /// <summary>
@@ -446,10 +536,19 @@ public sealed class LedgerStore : IDisposable
         alter.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// The entry columns plus the last time it was surfaced, as a correlated subquery
+    /// rather than a join so the unqualified column list stays usable.
+    /// </summary>
+    private static string Select =>
+        $"SELECT {Columns}, "
+        + "(SELECT last_included_at FROM entry_usage WHERE entry_id = entries.id) "
+        + "FROM entries";
+
     private static Entry? QuerySingle(SqliteConnection connection, string id)
     {
         using var cmd = connection.CreateCommand();
-        cmd.CommandText = $"SELECT {Columns} FROM entries WHERE id = $id;";
+        cmd.CommandText = $"{Select} WHERE id = $id;";
         cmd.Parameters.AddWithValue("$id", id);
         using var reader = cmd.ExecuteReader();
         return reader.Read() ? Read(reader) : null;
@@ -460,8 +559,8 @@ public sealed class LedgerStore : IDisposable
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = authorId is null
-            ? $"SELECT {Columns} FROM entries WHERE project = $project;"
-            : $"SELECT {Columns} FROM entries WHERE project = $project AND author_id = $author;";
+            ? $"{Select} WHERE project = $project;"
+            : $"{Select} WHERE project = $project AND author_id = $author;";
         cmd.Parameters.AddWithValue("$project", project);
         if (authorId is not null)
         {
@@ -482,7 +581,8 @@ public sealed class LedgerStore : IDisposable
         "id, schema, project, kind, scope, title, body, tags, paths, " +
         "author_id, author_display, author_idp, author_verified, " +
         "created_at, expires_at, confidence, prov_session, prov_commit, prov_pr, " +
-        "supersedes, superseded_by, supersedes_rationale";
+        "supersedes, superseded_by, supersedes_rationale, " +
+        "retracted_at, retracted_by, retraction_reason";
 
     private static Entry Read(SqliteDataReader r) => new()
     {
@@ -506,6 +606,10 @@ public sealed class LedgerStore : IDisposable
         Supersedes = r.IsDBNull(19) ? null : r.GetString(19),
         SupersededBy = r.IsDBNull(20) ? null : r.GetString(20),
         SupersedesRationale = r.IsDBNull(21) ? null : r.GetString(21),
+        Retraction = r.IsDBNull(22)
+            ? null
+            : new Retraction(ParseIso(r.GetString(22)), r.GetString(23), r.GetString(24)),
+        LastIncludedAt = r.IsDBNull(25) ? null : ParseIso(r.GetString(25)),
     };
 
     private static string Iso(DateTimeOffset value) =>

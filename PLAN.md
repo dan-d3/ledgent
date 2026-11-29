@@ -233,8 +233,9 @@ others implement; if it is wrong, better to learn that in markdown.
 
 Must be valuable with **zero teammates**, or it never gets adopted.
 
-- [x] stdio MCP server exposing six tools: `brief`, `search`, `note`, `propose`,
-      `supersede`, `feedback`. `promote`/`claim`/`audit` are absent rather than stubbed
+- [x] stdio MCP server exposing seven tools: `brief`, `search`, `note`, `propose`,
+      `supersede`, `retract`, `feedback`. `promote`/`claim`/`audit` are absent rather
+      than stubbed
 - [x] SQLite store, personal and shared in physically separate databases (§9), with
       append-only enforced by triggers rather than application code
 - [x] Tier-1 classifier, rules R1–R7, R7 scoped per sentence to avoid false blocks
@@ -264,6 +265,17 @@ Found by building it, and worth recording:
 - **GitLab subgroups have no valid project key** (§3.3 defines exactly host/owner/repo).
   Rejected rather than truncated, because two agents on one repository deriving different
   keys is the failure §3.3 exists to prevent. Still open in Appendix B.
+- **Two channels nothing inspected.** The supersession rationale was validated and then
+  discarded, and `provenance` was almost unconstrained — so free text, including a
+  transcript or a credential, could reach storage (and at L2 the ledger branch) without
+  ever passing the classifier, which reads only the title and body.
+- **Three things would not have survived a week of real use**, so they were fixed before
+  dogfooding rather than after: nothing could withdraw a bad entry without inventing a
+  replacement fact (§4.10 retraction); renewal depended on a `ledgent_feedback` call that
+  nobody makes, so useful pitfalls expired on a schedule unrelated to their usefulness
+  (§3.8.1, decay from last use); and R4 blocking email addresses outright taught callers
+  to paraphrase until the rule stopped firing, recording the address anyway with no signal
+  (§5.2, downgrade plus a remediation hint).
 
 ### Phase 2 — Promotion gate + git-backed team sync (~4–5 weeks)
 

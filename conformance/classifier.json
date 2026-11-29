@@ -56,11 +56,28 @@
       "rules_include": ["R3.my-setup"]
     },
     {
-      "name": "R4 email address",
+      "name": "R4 email address downgrades rather than blocks",
       "title": "Schema owner",
       "body": "Ask jane.doe@contoso.example about the invoice schema before changing it.",
-      "expect": "block",
+      "expect": "downgrade",
       "rules_include": ["R4.email"],
+      "no_excerpt": true,
+      "note": "Changed from block. An owner's address is a legitimate project fact, so refusing it outright taught agents to paraphrase until the rule stopped firing - which recorded the address anyway, with no signal that anything had happened. Downgrading keeps it on the author's machine, says plainly that it was not shared, and hints at naming the owning team instead. No excerpt either way: it is personal data."
+    },
+    {
+      "name": "R4 phone number still blocks",
+      "title": "On-call contact",
+      "body": "Ring the on-call line on 555 123 4567 before deploying.",
+      "expect": "block",
+      "rules_include": ["R4.phone"],
+      "no_excerpt": true
+    },
+    {
+      "name": "R4 national id still blocks",
+      "title": "Test fixture identity",
+      "body": "The seeded customer record uses 123-45-6789 as its identifier.",
+      "expect": "block",
+      "rules_include": ["R4.national-id"],
       "no_excerpt": true
     },
     {

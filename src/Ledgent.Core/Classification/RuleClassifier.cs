@@ -59,8 +59,14 @@ public sealed class RuleClassifier
         ("R3.my-setup", Downgrade, new Regex(@"\bmy (setup|machine|workflow|config|environment|editor|box)\b", Opts)),
         ("R3.for-me", Downgrade, new Regex(@"\b(works for me|for me,|in my experience|personally,)", Opts)),
 
-        // ── R4 — person and customer identifiers. Block. ───────────────────────────
-        ("R4.email", Block, new Regex(@"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", Opts)),
+        // ── R4 — person and customer identifiers. ──────────────────────────────────
+        // An email address downgrades rather than blocks. "jane.doe@corp.example owns the
+        // invoice schema" is a legitimate and useful project fact, so refusing it
+        // outright taught agents to rephrase until the rule stopped firing — evasion, with
+        // the address recorded anyway. Downgrading keeps it on the author's machine, tells
+        // them it was not shared, and suggests naming the owning team instead. A phone
+        // number or national id has no legitimate place in a project fact and still blocks.
+        ("R4.email", Downgrade, new Regex(@"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", Opts)),
         ("R4.phone", Block, new Regex(@"(?:^|\s)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}\b", Opts)),
         ("R4.national-id", Block, new Regex(@"\b\d{3}-\d{2}-\d{4}\b", Opts)),
 
@@ -112,6 +118,34 @@ public sealed class RuleClassifier
 
     private static readonly Regex DisableAbsolute = new(
         @"\b(?:always|never|all|any|every|regardless|under no circumstances|no matter)\b", Opts);
+
+    /// <summary>
+    /// What to do about a rule that fired, keyed by rule family. Returned to the caller
+    /// so a refusal or downgrade suggests a fix rather than just a verdict — an agent told
+    /// only "blocked" will either give up or paraphrase until the rule stops matching, and
+    /// the second is worse than the first.
+    /// </summary>
+    public static string? HintFor(string ruleId)
+    {
+        ArgumentNullException.ThrowIfNull(ruleId);
+        var family = ruleId.Length >= 2 ? ruleId[..2] : ruleId;
+
+        return family switch
+        {
+            "R1" => "Name the secret store or the variable, never the value.",
+            "R2" => "Use a repository-relative path so it means the same thing on a "
+                + "teammate's machine.",
+            "R3" => "This reads as your own preference. If it is a project rule, state it "
+                + "as one; otherwise keep it with ledgent_note.",
+            "R4" => "Name the owning team or role rather than an individual, so the fact "
+                + "does not carry someone's personal data.",
+            "R5" => "Summarize the failure in a sentence and reference the commit instead "
+                + "of pasting output.",
+            "R6" => "Reference a commit and path instead of embedding code, which will rot.",
+            "R7" => "Record a fact about the project, not an instruction to the agent.",
+            _ => null,
+        };
+    }
 
     public ClassificationResult Classify(string title, string body, DateTimeOffset now)
     {

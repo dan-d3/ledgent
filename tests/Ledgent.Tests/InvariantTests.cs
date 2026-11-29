@@ -1,5 +1,6 @@
 using Ledgent.Core;
 using Ledgent.Core.Brief;
+using Ledgent.Core.Classification;
 using Ledgent.Core.Model;
 using Ledgent.Core.Storage;
 using Microsoft.Data.Sqlite;
@@ -180,18 +181,195 @@ public sealed class InvariantTests
 
         var ex = Assert.Throws<ClassificationBlockedException>(() => alice.Propose(
             Project,
-            "Schema owner",
-            "Ask jane.doe@contoso.example about the invoice schema.",
+            "Release credentials",
+            "The publish step authenticates with ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.",
             EntryKind.Convention,
             Confidence.Observed));
 
         Assert.Equal("classification_blocked", ex.WireCode);
-        Assert.Empty(alice.Search(Project, "schema"));
+        Assert.Empty(alice.Search(Project, "publish"));
 
-        // The retained record must not carry the identifier it caught (§5.3).
+        // The retained record must not carry the value it caught (§5.3).
         Assert.All(
-            ex.Result.PublicRules.Where(r => r.RuleId.StartsWith("R4.", StringComparison.Ordinal)),
+            ex.Result.PublicRules.Where(r => r.RuleId.StartsWith("R1.", StringComparison.Ordinal)),
             r => Assert.Null(r.Excerpt));
+    }
+
+    [Fact]
+    public void EmailAddressIsDowngradedRatherThanBlocked()
+    {
+        // Blocking it outright taught agents to paraphrase until the rule stopped firing,
+        // which recorded the address anyway with no signal that anything had happened.
+        using var store = LedgerStore.OpenInMemory();
+        var clock = new FakeClock(Now);
+        var alice = new Ledger(store, Alice, clock);
+
+        var result = alice.Propose(
+            Project, "Schema owner", "Ask jane.doe@contoso.example about the invoice schema.",
+            EntryKind.Convention, Confidence.Observed);
+
+        Assert.True(result.WasDowngraded);
+        Assert.Equal(Scope.Personal, result.Entry.Scope);
+        Assert.Contains("R4.email", result.Classification.Rules.Select(r => r.RuleId));
+
+        // Still no excerpt: it is personal data either way (§5.3).
+        Assert.All(
+            result.Classification.Rules.Where(r => r.RuleId.StartsWith("R4.", StringComparison.Ordinal)),
+            r => Assert.Null(r.Excerpt));
+
+        // Useful to its author, invisible to the team.
+        Assert.DoesNotContain(result.Entry.Id, Brief(new Ledger(store, Bob, clock)).EntryIds);
+        Assert.Contains("owning team", RuleClassifier.HintFor("R4.email"));
+    }
+
+    [Fact]
+    public void PhoneNumbersAndNationalIdsStillBlock()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var alice = new Ledger(store, Alice, new FakeClock(Now));
+
+        Assert.Throws<ClassificationBlockedException>(() => alice.Propose(
+            Project, "On-call contact", "Ring the on-call line on 555 123 4567 before deploying.",
+            EntryKind.Convention, Confidence.Observed));
+    }
+
+    // ── Retraction (§4.10) ──────────────────────────────────────────────────────────
+
+    [Fact]
+    public void RetractedEntryLeavesBriefsButIsRetained()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var clock = new FakeClock(Now);
+        var alice = new Ledger(store, Alice, clock);
+
+        var junk = alice.Propose(
+            Project, "Nonsense convention", "The build requires a full moon.",
+            EntryKind.Convention, Confidence.Inferred);
+
+        Assert.Contains(junk.Entry.Id, Brief(new Ledger(store, Bob, clock)).EntryIds);
+
+        var retracted = alice.Retract(Project, junk.Entry.Id, "I made this up; it is not true.");
+
+        Assert.NotNull(retracted.Retraction);
+        Assert.Equal(Alice.Id, retracted.Retraction!.By);
+        Assert.DoesNotContain(junk.Entry.Id, Brief(new Ledger(store, Bob, clock)).EntryIds);
+        Assert.Empty(alice.Search(Project, "full moon"));
+
+        // Retained and addressable, with the reason, so the withdrawal is auditable.
+        var stored = store.Get(junk.Entry.Id, Alice.Id);
+        Assert.NotNull(stored);
+        Assert.Equal("I made this up; it is not true.", stored!.Retraction!.Reason);
+    }
+
+    [Fact]
+    public void RetractionDoesNotNeedAReplacementFact()
+    {
+        // The point of retraction: supersession would force a corrected version to exist,
+        // so removing nonsense would mean authoring more of it.
+        using var store = LedgerStore.OpenInMemory();
+        var alice = new Ledger(store, Alice, new FakeClock(Now));
+
+        var junk = alice.Propose(
+            Project, "Nonsense", "The build requires a full moon.",
+            EntryKind.Convention, Confidence.Inferred);
+
+        alice.Retract(Project, junk.Entry.Id, "made up");
+
+        Assert.Single(store.Query(Project, Alice.Id, Now, includeExpired: true));
+        Assert.Empty(store.Query(Project, Alice.Id, Now));
+    }
+
+    [Fact]
+    public void OnlyTheAuthorMayRetract()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var clock = new FakeClock(Now);
+
+        var entry = new Ledger(store, Alice, clock).Propose(
+            Project, "A fact", "Integration tests require LocalDB.",
+            EntryKind.Convention, Confidence.Observed);
+
+        var ex = Assert.Throws<LedgentException>(() =>
+            new Ledger(store, Bob, clock).Retract(Project, entry.Entry.Id, "I disagree"));
+
+        Assert.Equal("not_permitted", ex.WireCode);
+    }
+
+    [Fact]
+    public void CanonCannotBeRetracted()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var canon = Fixture(Scope.Canon, EntryKind.Convention) with { Promotion = SamplePromotion };
+        store.Add(canon, Allowed);
+
+        var ex = Assert.Throws<LedgentException>(() =>
+            new Ledger(store, Alice, new FakeClock(Now)).Retract(Project, canon.Id, "no longer true"));
+
+        Assert.Equal("scope_violation", ex.WireCode);
+        Assert.Contains("revert", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void RetractingTwiceFails()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var alice = new Ledger(store, Alice, new FakeClock(Now));
+
+        var entry = alice.Propose(
+            Project, "A fact", "Integration tests require LocalDB.",
+            EntryKind.Convention, Confidence.Observed);
+
+        alice.Retract(Project, entry.Entry.Id, "wrong");
+        Assert.Throws<LedgentException>(() => alice.Retract(Project, entry.Entry.Id, "wrong again"));
+    }
+
+    // ── Decay from last use (§3.8) ──────────────────────────────────────────────────
+
+    [Fact]
+    public void PitfallDecaysFromLastUseNotFromCreation()
+    {
+        using var store = LedgerStore.OpenInMemory();
+        var clock = new FakeClock(Now);
+        var alice = new Ledger(store, Alice, clock);
+        var bob = new Ledger(store, Bob, clock);
+
+        var pitfall = alice.Propose(
+            Project, "Migrations need Shared built", "Build Shared first or migrations fail.",
+            EntryKind.Pitfall, Confidence.Observed);
+
+        // Surfaced on day 80, which is what earns it another full lifetime. Nobody has to
+        // call ledgent_feedback, which in practice nobody does.
+        clock.Advance(TimeSpan.FromDays(80));
+        Assert.Contains(pitfall.Entry.Id, Brief(bob).EntryIds);
+
+        // Day 100: past the 90-day default from creation, but still live.
+        clock.Advance(TimeSpan.FromDays(20));
+        Assert.Contains(pitfall.Entry.Id, Brief(bob).EntryIds);
+
+        // Left alone for a full lifetime after its last appearance, it does decay.
+        clock.Advance(TimeSpan.FromDays(95));
+        Assert.DoesNotContain(pitfall.Entry.Id, Brief(bob).EntryIds);
+    }
+
+    [Fact]
+    public void StateEntryIsNotRenewedByBeingRead()
+    {
+        // "What I am doing now" is about the author's current work, not about usefulness,
+        // so reading it must not keep it alive.
+        using var store = LedgerStore.OpenInMemory();
+        var clock = new FakeClock(Now);
+        var alice = new Ledger(store, Alice, clock);
+        var bob = new Ledger(store, Bob, clock);
+
+        var state = alice.Propose(
+            Project, "Working on numbering", "Refactoring invoice numbering.",
+            EntryKind.State, Confidence.Observed);
+
+        clock.Advance(TimeSpan.FromDays(5));
+        Assert.Contains(state.Entry.Id, Brief(bob).EntryIds);
+
+        clock.Advance(TimeSpan.FromDays(3));
+        Assert.DoesNotContain(state.Entry.Id, Brief(bob).EntryIds);
     }
 
     // ── Decay ───────────────────────────────────────────────────────────────────────
